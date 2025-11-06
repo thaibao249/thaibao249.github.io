@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1,maximum-scale=1, user-scalable=no" />
+  <title>Flappy Bird — Web (Mobile & Desktop)</title>
+  <style>
+    :root{--bg:#70c5ce;--ground:#de9b48;--pipe:#3cb371}
+    html,body{height:100%;margin:0;font-family:Inter, system-ui, Arial;background:var(--bg);}
+    #game-wrap{display:flex;align-items:center;justify-content:center;height:100%;padding:20px;box-sizing:border-box}
+    canvas{background:linear-gradient(#70c5ce,#5bb1bf);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.2)}
+    .ui{position:fixed;left:20px;top:20px;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.4)}
+    .hint{position:fixed;right:20px;top:20px;color:#fff}
+    .center-overlay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;text-align:center}
+    button{padding:10px 14px;border-radius:8px;border:none;background:#fff;color:#333;font-weight:600}
+    @media (max-width:600px){canvas{width:100%}}
+  </style>
+</head>
+<body>
+  <div id="game-wrap">
+    <canvas id="game"></canvas>
+    <div class="ui">Score: <span id="score">0</span></div>
+    <div class="hint">Space / Click / Tap</div>
+  </div>
+
+<script>
+// Flappy Bird — single-file, responsive, mobile + desktop compatible.
+// Controls: Space or ArrowUp or Click / Touch to flap. Click to start / restart.
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+
+// Responsive canvas scaling for crisp graphics on high-DPI screens
+function resizeCanvas(){
+  const ratio = window.devicePixelRatio || 1;
+  // Keep a playable aspect ratio (approx 3:5) with max size
+  const maxWidth = Math.min(window.innerWidth - 40, 700);
+  const width = Math.max(320, maxWidth);
+  const height = Math.round(width * 0.6);
+  canvas.style.width = width + 'px';
+  canvas.style.height = height + 'px';
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// Game state
+let bird, pipes, frame, score, speed, gameState;
+const GRAVITY = 0.45;
+const FLAP_VELOCITY = -7.5;
+const PIPE_GAP = 140; // vertical gap
+const PIPE_WIDTH = 52;
+
+function reset(){
+  bird = { x: 80, y: canvas.height/3/ (window.devicePixelRatio||1), w:34, h:24, vy:0, rot:0 };
+  pipes = [];
+  frame = 0;
+  score = 0;
+  speed = 2.2;
+  gameState = 'menu'; // 'menu', 'playing', 'dead'
+  scoreEl.textContent = score;
+}
+reset();
+
+// Audio using WebAudio for short tones (no external files)
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+function playTone(type='sine', freq=440, duration=0.06, volume=0.02){
+  if(!audioCtx) audioCtx = new AudioCtx();
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.value = volume;
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start();
+  o.stop(audioCtx.currentTime + duration);
+}
+
+// Input handling - supports keyboard, mouse, touch, pointer events
+function flap(){
+  if(gameState === 'menu') { gameState = 'playing'; playTone('triangle',880,0.05,0.03); }
+  if(gameState === 'playing') { bird.vy = FLAP_VELOCITY; playTone('sawtooth',880,0.06,0.03); }
+  if(gameState === 'dead') { reset(); playTone('sine',220,0.08,0.05); }
+}
+
+window.addEventListener('keydown', (e)=>{
+  if(e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); flap(); }
+});
+canvas.addEventListener('pointerdown', (e)=>{ e.preventDefault(); flap(); });
+
+// Touch support - pointer covers touch and mouse in one
+
+// Utilities
+function rectsOverlap(a,b){
+  return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+}
+
+function spawnPipe(){
+  const minTop = 40;
+  const maxTop = canvas.height - PIPE_GAP - 80;
+  const top = Math.floor(Math.random() * (maxTop - minTop + 1)) + minTop;
+  const pipe = { x: canvas.width + 10, top: top, bottom: top + PIPE_GAP, w: PIPE_WIDTH, passed: false };
+  pipes.push(pipe);
+}
+
+function update(dt){
+  if(gameState === 'playing'){
+    frame++;
+    // Bird physics
+    bird.vy += GRAVITY;
+    bird.y += bird.vy;
+    bird.rot = Math.max(Math.min(bird.vy * 4, 45), -25);
+
+    // Pipes
+    if(frame % 90 === 0) spawnPipe();
+    for(let i=pipes.length-1;i>=0;i--){
+      pipes[i].x -= speed;
+      // Score
+      if(!pipes[i].passed && pipes[i].x + pipes[i].w < bird.x){ pipes[i].passed = true; score++; scoreEl.textContent = score; playTone('sine', 1200, 0.06, 0.02); }
+      // Remove off-screen
+      if(pipes[i].x + pipes[i].w < -20) pipes.splice(i,1);
+    }
+
+    // Collision with pipes
+    const birdBox = { x: bird.x - bird.w/2, y: bird.y - bird.h/2, w: bird.w, h: bird.h };
+    for(const p of pipes){
+      const topRect = { x: p.x, y:0, w: p.w, h:p.top };
+      const botRect = { x: p.x, y:p.bottom, w:p.w, h:canvas.height - p.bottom };
+      if(rectsOverlap(birdBox, topRect) || rectsOverlap(birdBox, botRect)){
+        gameState = 'dead'; playTone('square',120,0.2,0.05);
+      }
+    }
+
+    // Ground collision
+    const groundY = canvas.height - 40;
+    if(bird.y + bird.h/2 >= groundY){ bird.y = groundY - bird.h/2; gameState = 'dead'; playTone('square',120,0.2,0.05); }
+
+    // increase difficulty slowly
+    if(frame % 600 === 0) speed += 0.15;
+  }
+}
+
+function draw(){
+  const W = canvas.width / (window.devicePixelRatio||1);
+  const H = canvas.height / (window.devicePixelRatio||1);
+  // Clear
+  ctx.clearRect(0,0,W,H);
+
+  // Sky gradient (canvas background covers but redraw subtle cloud)
+  // Pipes
+  for(const p of pipes){
+    // top pipe
+    ctx.fillStyle = '#2f9a6f';
+    roundRect(ctx, p.x, 0, p.w, p.top, 6);
+    // bottom pipe
+    roundRect(ctx, p.x, p.bottom, p.w, H - p.bottom - 40, 6);
+  }
+
+  // Ground
+  ctx.fillStyle = '#de9b48';
+  roundRect(ctx, 0, H - 40, W, 40, 0);
+
+  // Bird (simple circle + wing)
+  ctx.save();
+  ctx.translate(bird.x, bird.y);
+  ctx.rotate(bird.rot * Math.PI/180);
+  // body
+  ctx.fillStyle = '#FFC107';
+  roundRect(ctx, -bird.w/2, -bird.h/2, bird.w, bird.h, 6);
+  // eye
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(6, -6, 4,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(7, -6, 2,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // Score big in top center
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.font = '600 28px system-ui, Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText(score, W/2, 48);
+
+  // Menu / instructions overlay
+  if(gameState === 'menu'){
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(W/2 - 140, H/2 - 90, 280, 160);
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 20px system-ui, Arial';
+    ctx.fillText('Flappy — Nhấn để bắt đầu', W/2, H/2 - 40);
+    ctx.font = '16px system-ui, Arial';
+    ctx.fillText('Space / Click / Tap để nhảy', W/2, H/2 - 10);
+    ctx.font = '14px system-ui, Arial';
+    ctx.fillText('Nhấn khi chết để chơi lại', W/2, H/2 + 30);
+  }
+
+  if(gameState === 'dead'){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(W/2 - 160, H/2 - 120, 320, 240);
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 28px system-ui, Arial';
+    ctx.fillText('Game Over', W/2, H/2 - 60);
+    ctx.font = '600 20px system-ui, Arial';
+    ctx.fillText('Score: ' + score, W/2, H/2 - 20);
+    ctx.font = '14px system-ui, Arial';
+    ctx.fillText('Nhấn để chơi lại', W/2, H/2 + 20);
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r){
+  if (r <= 0) { ctx.fillRect(x,y,w,h); return; }
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+let last = performance.now();
+function loop(now){
+  const dt = (now - last)/1000;
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// Make canvas focusable so keyboard works on mobile keyboards that support it
+canvas.tabIndex = 1000;
+canvas.style.outline = 'none';
+canvas.addEventListener('click', ()=>canvas.focus());
+
+// set initial bird x relative to visible width (after resize)
+(function initPositionsAfterResize(){
+  function updatePos(){
+    const ratio = window.devicePixelRatio || 1;
+    bird.x = 80;
+    bird.y = (canvas.height / ratio) / 3;
+  }
+  updatePos();
+  window.addEventListener('resize', ()=>{ resizeCanvas(); updatePos(); });
+})();
+
+</script>
+</body>
+</html>
